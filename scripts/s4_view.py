@@ -1,7 +1,9 @@
 """Replay the S4 zero-action trajectory (env 0) in the MuJoCo viewer.
 
-macOS needs mjpython for the passive viewer:
-  uv run mjpython scripts/s4_view.py
+macOS needs mjpython for the passive viewer. With a uv-managed Python, mjpython
+cannot find libpython, so point it at uv's Python lib dir:
+  DYLD_LIBRARY_PATH="$(uv run python -c 'import sys; print(sys.base_prefix)')/lib" \
+    uv run mjpython scripts/s4_view.py
 """
 
 import argparse
