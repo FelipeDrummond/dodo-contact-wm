@@ -1,0 +1,15 @@
+[project]
+name = "dodo-contact-wm"
+version = "0.1.0"
+description = "Contact-mode world models for gradient-based policy learning on the Dodo biped"
+authors = [
+    { name = "Felipe Drummond", email = "felipe2002drummond@gmail.com" }
+]
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "modal>=1.7.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.9.26,<0.10.0"]
+build-backend = "uv_build"

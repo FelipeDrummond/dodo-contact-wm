@@ -1,0 +1,3 @@
+[submodule "assets/dodo_assets"]
+	path = assets/dodo_assets
+	url = https://github.com/Atarilab/dodo_assets
