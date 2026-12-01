@@ -1,182 +1,139 @@
-# Contact-Mode World Models for Gradient-Based Policy Learning
+# World-Model Gradients for Tactile Manipulation: SuperMimic on RoTO
 
-**Course:** Dodo Alive! Simulation & Control (ATARI Lab, TUM), WS 2026/27
 **Author:** Felipe Drummond
-**Status:** Proposal draft, to discuss with the instructor
+**Status:** Draft, after advisor meeting on 2026-12-01. Replaces the earlier Dodo proposal (see git history).
 
 ---
 
-## 1. One-line summary
+## 1. Summary
 
-Extend SuperMimic's learned, differentiable world model with an explicit **contact mode** (touch / no touch) and **contact force** prediction, and test whether this gives the policy better gradients around contact. We start with the Dodo biped and a simple manipulation task, and leave diffusion world models and harder tasks for later.
+Apply SuperMimic (learned differentiable world model + backpropagation through imagined rollouts) to the tactile manipulation tasks of the RoTO benchmark and measure how it compares with RoTO's tuned PPO baselines. Then test whether a **diffusion world model** smooths the reward-to-action gradient $\partial r / \partial a$ enough to learn faster or better on the same tasks. Finally, test two additions to the world model: predicting **proprioception** as an explicit output, and predicting **contact as a classification** problem.
 
 ---
 
-## 2. Background: what SuperMimic does
+## 2. Background
 
-SuperMimic (Liao et al., UC Berkeley, arXiv 2610.28480) trains humanoid motion-tracking policies with a learned simulator:
+### 2.1 SuperMimic
 
-1. **Collect:** run the current policy in the simulator (MuJoCo Warp) with small action noise and store the transitions in a replay buffer.
+SuperMimic (Liao et al., arXiv 2610.28480; code: `HybridRobotics/supermimic`, Apache-2.0, built on mjlab) trains humanoid motion-tracking policies with a learned simulator:
+
+1. **Collect:** run the current policy in the simulator with small action noise; store transitions in a replay buffer.
 2. **Fit the world model:** a deterministic MLP learns
 
 $$x_{t+1},\ r_t,\ o_t,\ d_t = f_\theta(x_t, a_t, c)$$
 
-   (next state, reward, noise-free observation, termination), conditioned on physics settings $c$ (friction, joint offsets, center-of-mass shift). It is trained on 8-step autoregressive windows.
-3. **Improve the policy:** starting from real buffer states, roll out 32 imagined steps inside the frozen model and backpropagate
+   (next full simulator state, reward, noise-free observation, termination), conditioned on physics settings $c$, trained on 8-step autoregressive windows.
+3. **Improve the policy:** from real buffer states, roll out 32 imagined steps in the frozen model and backpropagate
 
 $$J(\phi) = \sum_{t=0}^{31} \gamma^t r_t + \gamma^{32} V(x_{32})$$
 
-   directly into the policy weights $\phi$. A critic $V$ covers the future beyond the horizon.
+   into the policy weights $\phi$, with a critic $V$ beyond the horizon.
 
-**Why it works:** PPO estimates the effect of an action on the reward by sampling noisy actions and comparing scores (one scalar advantage per sample). SuperMimic computes the derivative $\frac{\partial r}{\partial a}$ exactly through the model, including the effect through future states. This gives much less noisy gradients: roughly 3 GPU-hours instead of about 21,000 for the previous best (SONIC), and 64 times fewer imagined steps than PPO trained inside the same world model.
+PPO estimates action effects from sampled actions (one scalar advantage per sample); SuperMimic computes $\partial r / \partial a$ through the model, including the effect through future states. The paper reports about 3 GPU-hours versus roughly 21,000 for the previous best. The catch: the gradient is only as good as the model. PPO is noisy but unbiased; model gradients are clean but can be biased.
 
-**The catch:** the gradient is only as good as the model. PPO is noisy but unbiased for the simulator; the model gradient is clean but can be biased.
+### 2.2 RoTO
 
----
+RoTO (Robot Tactile Olympiad, `elle-miller/roto`) is an RL benchmark for tactile manipulation on Isaac Lab. Agents use joint position control and dictionary observations (proprioception, tactile, optionally vision and ground truth). The tactile signal can be binarised (contact / no contact). Each robot-task-agent combination has a PPO baseline tuned with a 40-trial hyperparameter sweep; checkpoints and logs are in `elle-miller/roto_paper_results`. The RL code lives in a separate repo, `multimodal_rl`.
 
-## 3. Problem
+Tasks used here (Shadow Dexterous Hand, 20 actuated joints):
 
-Contact is a jump. A foot in the air keeps falling; a foot on the ground stops. A smooth deterministic MLP can only learn a soft step, so near contact:
-
-- its predictions are blurred,
-- its gradients are confidently wrong (non-zero where nothing changes, very large near the boundary).
-
-SuperMimic avoids this rather than solving it: it skips sudden pushes, evaluates on flat ground only, and does not measure gradient bias. Object dynamics and manipulation are listed as open questions.
-
-Two observations shape this project:
-
-1. **A perfect model is not the goal.** Even an exact copy of the simulator gives useless gradients at a jump (zero almost everywhere, undefined at the jump). The policy needs the slope of the reward averaged over nearby outcomes. Some smoothing is useful; the question is how much and where (Suh et al., 2022).
-2. **Near contact, the outcome is close to two-valued.** Tiny changes in state or action decide "touch" or "no touch". A model that represents this explicitly can also expose how the action changes the *probability* of contact, which a single smooth prediction hides.
-
----
-
-## 4. Research questions and hypotheses
-
-**Main question:** Does an explicit contact-mode world model give better policy gradients near contact than SuperMimic's smooth deterministic model?
-
-- **H0 (diagnosis):** The baseline model's prediction error and gradient error rise sharply near contact events.
-- **H1 (model accuracy):** Supervising contact modes and forces reduces prediction error near contact.
-- **H2 (gradient quality):** The mixture model's gradients match finite-difference gradients from the simulator better near contact.
-- **H3 (policy):** Better gradients near contact give better tracking or task success for the same compute.
-
-Every outcome is reportable, including negative ones (for example, if more data alone fixes the problem, the issue is coverage, not representation).
-
----
-
-## 5. Method
-
-### 5.1 Contact-mode world model ("simple blobs")
-
-Replace the single prediction with a mixture over contact modes $m$:
-
-$$p(x_{t+1} \mid x_t, a_t) = \sum_{m} p(m \mid x_t, a_t)\, \mathcal{N}\big(\mu_m(x_t,a_t), \Sigma_m\big)$$
-
-- One shared network body, a classification head for $p(m \mid x, a)$, and one mean (and variance) head per mode.
-- **Contact labels** come from the simulator. Each foot (or fingertip) gets its own contact bit, so the biped has $2^2 = 4$ joint modes per step. Predicting each contact separately keeps this manageable.
-- **Force head:** predict contact impulse per step (or normal force), normalized, with a Huber loss, as auxiliary supervision and as a mode signal.
-
-### 5.2 Gradient through the mixture
-
-For one step, the expected reward gradient splits into two terms:
-
-$$\nabla_a \mathbb{E}[r] = \sum_m \Big[ \nabla_a p(m \mid x,a)\; \mathbb{E}[r \mid m] + p(m \mid x,a)\; \nabla_a \mathbb{E}[r \mid m] \Big]$$
-
-- **Second term** (outcome within a mode): smooth, computed by backpropagation as in SuperMimic.
-- **First term** (how the action changes the chance of contact): analytic for one step. Over a 32-step rollout the mode paths explode, so modes are sampled along the rollout and this term is estimated with a score-function (PPO-style) estimator, or blended with the pathwise term (in the spirit of Suh et al.'s $\alpha$-order estimator).
-
-### 5.3 Model ablation ladder
-
-| # | Model | Contact information |
-|---|---|---|
-| M0 | SuperMimic baseline (deterministic MLP) | none |
-| M1 | M0 + contact bit as auxiliary loss | loss only |
-| M2 | M0 + contact force as auxiliary loss | loss only |
-| M3 | Contact-mode mixture (Section 5.1) | on the gradient path |
-| M4 | M3 + force head | on the gradient path |
-
-Policy learners compared: PPO in the simulator, SuperMimic-style backpropagation through each model, and (for M3/M4) the blended estimator.
-
----
-
-## 6. Platforms and tasks
-
-### 6.1 Dodo biped (first)
-- Task: velocity tracking or simple motion tracking on flat ground, then small steps or rough terrain.
-- Why: the course robot; two feet keep the number of contact modes small ($2^2$).
-- To confirm with the lab: Dodo's simulation model, [degrees of freedom], available controllers and reference motions.
-
-### 6.2 Simple manipulation (second)
-- Task: **planar pushing**, where a pusher moves a block to follow a target trajectory on a table.
-- Why: contact is made and broken often, friction matters, the state is small, and it runs fast in MuJoCo. Contact errors directly change where the object goes.
-- Use an existing environment instead of building one.
-
----
-
-## 7. Experiments and metrics
-
-**Step 0: one-day diagnostic (before building anything)**
-1. Train the baseline model (M0) on Dodo data.
-2. Plot prediction error against time to the nearest contact event. (Tests H0.)
-3. Near contact, perturb state or action by about $10^{-3}$ and plot the next-state distribution. Two clusters justify the mixture model; one tight blob means the problem is smoothness only.
-4. Retrain with 2x and 4x more data. If error near contact barely drops, the problem is representation (go to M3); if it drops a lot, it is data coverage.
-
-**Metrics**
-- Prediction error: overall and within a window around contact changes.
-- Contact classification accuracy, force error.
-- Gradient quality: cosine similarity and relative error versus finite-difference gradients from the simulator, on a fixed evaluation set (expensive, so evaluation only).
-- Gradient variance across seeds.
-- Policy: tracking error / task success, falls, GPU-hours to a fixed performance level.
-
----
-
-## 8. Plan
-
-| Phase | Weeks | Work | Output |
+| Task | Goal (10 s episodes) | Reward | Contact |
 |---|---|---|---|
-| 0 | 1 to 2 | Read SuperMimic, Suh et al. 2022 and the 2026 follow-up; run a public SuperMimic reimplementation; set up Dodo in sim | Working baseline |
-| 1 | 3 | Step 0 diagnostic on Dodo | Error-vs-contact plot, decision on model type |
-| 2 | 4 to 6 | M1 to M4 on Dodo, gradient-quality evaluation | Ablation table (H1, H2) |
-| 3 | 7 to 8 | Policy training on Dodo with best models vs PPO | H3 result on Dodo |
-| 4 | 9 to 11 | Planar pushing: repeat diagnostic and best model | Manipulation result |
-| 5 | 12 | Write-up, presentation | Report |
+| **Baoding** | Rotate two balls around each other as often as possible | Small distance-to-target term + rotation bonus | Sustained |
+| **Bounce** | Bounce a ball as often as possible | Sparse bonus per bounce | Intermittent |
 
-Phase 4 is the first thing to cut if Dodo takes longer.
+The two rewards make a useful pair. Baoding has a dense term, so a deterministic world model should already give useful gradients. Bounce's reward is a sparse bonus, so $\partial r / \partial a$ through a deterministic model is zero almost everywhere. That is where smoothing should matter most.
 
----
+### 2.3 Why smoothing
 
-## 9. Later (beyond this semester)
-
-- **Diffusion world model:** replace the Gaussian blobs when the data shows outcome shapes a few Gaussians cannot fit (sliding, rolling, many simultaneous contacts). Main issues to solve: cost of backpropagating through many denoising steps, and the missing "which outcome" gradient term.
-- **Harder manipulation:** in-hand cube rotation, then fine dexterous tasks.
-- **Hardware:** distill to a policy and deploy on Dodo or the lab quadruped; real contact randomness makes a stochastic model more justified there.
+Contact makes the dynamics close to discontinuous. Even an exact copy of the simulator gives useless gradients at a jump (zero almost everywhere, undefined at the jump). What the policy needs is the slope of the expected reward over nearby outcomes (Suh et al., 2022). A stochastic world model that represents the spread of outcomes may give that smoothed gradient directly; a deterministic MLP gives one arbitrary smooth fit.
 
 ---
 
-## 10. Risks
+## 3. Research questions
+
+- **RQ1 (SuperMimic on RoTO):** How does SuperMimic compare with RoTO's tuned PPO baselines on Baoding and Bounce, in final score, environment steps and GPU-hours?
+- **RQ2 (diffusion world model):** Does a diffusion world model give smoother, more useful $\partial r / \partial a$ than SuperMimic's deterministic model, and does this improve learning speed or final score on the same tasks?
+- **RQ3a (proprioception head):** Does predicting the proprioceptive observation as an explicit output of the (full-state) world model improve prediction accuracy or policy learning?
+- **RQ3b (contact as classification):** Does predicting per-fingertip contact as a binary classification target, instead of as part of a continuous regression, improve prediction near contact and policy learning?
+
+Every outcome is reportable, including negative ones (for example, SuperMimic matching PPO on Baoding but failing on Bounce, with diffusion not closing the gap).
+
+---
+
+## 4. Method
+
+### 4.1 World models
+
+All models predict the **full simulator state** (as in SuperMimic), not just the policy's observations. The policy keeps the observations RoTO defines.
+
+| # | Model | Change vs M0 |
+|---|---|---|
+| M0 | SuperMimic deterministic MLP | none |
+| M1 | M0 + proprioception output head | RQ3a |
+| M2 | M0 + per-fingertip contact classification head (BCE) | RQ3b |
+| D0 | Diffusion world model: $p(x_{t+1} \mid x_t, a_t)$ by denoising | RQ2 |
+| D1 | D0 + best of the M1/M2 heads | RQ2 + RQ3 |
+
+Contact labels come from RoTO's binary tactile signal, so the classification head needs no extra simulator instrumentation.
+
+### 4.2 Gradients through a diffusion model
+
+Sampling with fixed noise makes each sample a differentiable function of $(x_t, a_t)$. Averaging pathwise gradients over samples estimates the gradient of the expected reward, which is the smoothed gradient argued for in 2.3. Open issues: the cost of backpropagating through many denoising steps over a 32-step rollout (candidate fixes: few-step samplers, distillation, shorter horizons), and whether the denoiser learns the outcome spread near contact at all.
+
+### 4.3 Policy learners
+
+PPO in the simulator (RoTO baselines, reused as-is), SuperMimic-style backpropagation through each world model, and optionally PPO inside the world model.
+
+---
+
+## 5. Platform
+
+- **Simulator:** Isaac Lab + RoTO + `multimodal_rl`, run on **Modal** GPUs. Isaac Lab needs Linux and an NVIDIA GPU; nothing runs locally on macOS.
+- **Integration (decision needed):** SuperMimic is built on mjlab, RoTO on Isaac Lab.
+  - **A (recommended):** port SuperMimic's world-model and policy learners to run on RoTO's Isaac Lab environments. Keeps the tuned PPO baselines exactly comparable. The learners, models and replay buffer appear to be separated from the simulator glue in the SuperMimic code; to be confirmed.
+  - **B:** port the two RoTO tasks to mjlab and reuse SuperMimic as-is (prior art: `CumulusAlpha/Dex-Supermimic`, a SuperMimic reproduction for dexterous hands in mjlab). Costs: re-implementing tasks and tactile sensing, and re-tuning PPO baselines.
+
+---
+
+## 6. Metrics
+
+- **Task score:** bounces or rotations per 10 s episode, as RoTO reports them.
+- **Efficiency:** score versus environment steps, wall-clock time and GPU-hours.
+- **World model:** next-state error overall and near contact changes; contact classification accuracy.
+- **Gradient quality:** cosine similarity and variance of model gradients versus a smoothed simulator reference, $\nabla_a \mathbb{E}_w[R(x, a+w)]$ with $w \sim \mathcal{N}(0, \sigma^2)$, estimated from batched perturbed rollouts (evaluation only).
+- 3 seeds per result; with 3 seeds only large effects are detectable, and the report says so.
+
+---
+
+## 7. Plan
+
+| Phase | Work | Output |
+|---|---|---|
+| 0 | Isaac Lab + RoTO on Modal; reproduce one RoTO PPO baseline (Shadow Baoding) from the published checkpoint and a short training run; choose integration A or B | Working simulator and baseline |
+| 1 | SuperMimic (M0) on Baoding, then Bounce | RQ1 |
+| 2 | M1, M2 heads | RQ3a, RQ3b |
+| 3 | Diffusion world model (D0, D1), gradient-quality evaluation | RQ2 |
+| 4 | Write-up | Report |
+
+---
+
+## 8. Risks
 
 | Risk | Mitigation |
 |---|---|
-| Two domains (biped + manipulation) in one semester | Dodo first; manipulation only if Phase 3 is on time |
-| Compute (SuperMimic used H100s) | Small robot, narrow tasks, short training runs |
-| Simulator contact forces depend on solver settings | Fix settings everywhere; predict impulse or contact bits rather than raw force |
-| Mode paths explode over long horizons | Per-contact modes, sampled modes along rollouts, short horizon plus critic |
-| Diagnostic shows no problem near contact | Report it; pivot to data-coverage or estimator-blending question |
-| Prior work already did this with learned models | Literature check in Phase 0 |
-
----
-
-## 11. Questions for the instructor
-
-1. Is a project that starts on Dodo and extends to planar pushing in scope for the course?
-2. What GPU access is available, and how much?
-3. Is a simulation-only result enough, with hardware as a bonus?
-4. Which Dodo simulation model and reference motions should we use?
+| Isaac Sim on Modal (container size, GPU support) | Test first in Phase 0, before any research code |
+| SuperMimic tied to mjlab | Decide A vs B early, after reading the learner code |
+| Bounce's sparse reward gives no usable model gradient | Expected; it is the case RQ2 targets. Report M0 on Bounce as is |
+| Backprop through diffusion sampling too slow | Few-step samplers, shorter imagined horizons |
+| 20-joint hand plus balls: large state for the world model | Start with Baoding; reuse SuperMimic's state representation choices |
 
 ---
 
 ## References
 
-- Liao et al., *SuperMimic*, arXiv 2610.28480 (2026).
+- Liao et al., *SuperMimic*, arXiv 2610.28480 (2026). Code: `HybridRobotics/supermimic`.
+- *Enhancing Tactile-based RL for Robotic Control*, NeurIPS 2025 (RoTO 1.0). Code: `elle-miller/roto`.
+- RoTO 2.0 benchmark paper, ViTAC workshop at ICRA 2026, arXiv 2605.21429.
 - Suh, Simchowitz, Zhang, Tedrake, *Do Differentiable Simulators Give Better Policy Gradients?*, ICML 2022, arXiv 2202.00817.
 - Onoda, Parmas, Yaguchi, Matsuo, *Does "Do Differentiable Simulators Give Better Policy Gradients?" Give Better Policy Gradients?*, ICLR 2026, arXiv 2604.18161.
-- Bishop, *Mixture Density Networks*, 1994.
