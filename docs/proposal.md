@@ -90,8 +90,8 @@ PPO in the simulator (RoTO baselines, reused as-is), SuperMimic-style backpropag
 ## 5. Platform
 
 - **Simulator:** Isaac Lab + RoTO + `multimodal_rl`, run on **Modal** GPUs. Isaac Lab needs Linux and an NVIDIA GPU; nothing runs locally on macOS.
-- **Integration (decision needed):** SuperMimic is built on mjlab, RoTO on Isaac Lab.
-  - **A (recommended):** port SuperMimic's world-model and policy learners to run on RoTO's Isaac Lab environments. Keeps the tuned PPO baselines exactly comparable. The learners, models and replay buffer appear to be separated from the simulator glue in the SuperMimic code; to be confirmed.
+- **Integration:** SuperMimic is built on mjlab, RoTO on Isaac Lab.
+  - **A (chosen, 2026-12-02):** port SuperMimic's world-model and policy learners to run on RoTO's Isaac Lab environments. Keeps the tuned PPO baselines exactly comparable. The learners, models and replay buffer appear to be separated from the simulator glue in the SuperMimic code; to be confirmed.
   - **B:** port the two RoTO tasks to mjlab and reuse SuperMimic as-is (prior art: `CumulusAlpha/Dex-Supermimic`, a SuperMimic reproduction for dexterous hands in mjlab). Costs: re-implementing tasks and tactile sensing, and re-tuning PPO baselines.
 
 ---
@@ -110,7 +110,7 @@ PPO in the simulator (RoTO baselines, reused as-is), SuperMimic-style backpropag
 
 | Phase | Work | Output |
 |---|---|---|
-| 0 | Isaac Lab + RoTO on Modal; reproduce one RoTO PPO baseline (Shadow Baoding) from the published checkpoint and a short training run; choose integration A or B | Working simulator and baseline |
+| 0 | Isaac Lab + RoTO on Modal; reproduce one RoTO PPO baseline (Shadow Baoding) from the published checkpoint and a short training run; read SuperMimic's learner code to plan the port | Working simulator and baseline |
 | 1 | SuperMimic (M0) on Baoding, then Bounce | RQ1 |
 | 2 | M1, M2 heads | RQ3a, RQ3b |
 | 3 | Diffusion world model (D0, D1), gradient-quality evaluation | RQ2 |
@@ -123,7 +123,7 @@ PPO in the simulator (RoTO baselines, reused as-is), SuperMimic-style backpropag
 | Risk | Mitigation |
 |---|---|
 | Isaac Sim on Modal (container size, GPU support) | Test first in Phase 0, before any research code |
-| SuperMimic tied to mjlab | Decide A vs B early, after reading the learner code |
+| SuperMimic tied to mjlab | Port only the learners (option A); fall back to B if they depend on mjlab internals |
 | Bounce's sparse reward gives no usable model gradient | Expected; it is the case RQ2 targets. Report M0 on Bounce as is |
 | Backprop through diffusion sampling too slow | Few-step samplers, shorter imagined horizons |
 | 20-joint hand plus balls: large state for the world model | Start with Baoding; reuse SuperMimic's state representation choices |
