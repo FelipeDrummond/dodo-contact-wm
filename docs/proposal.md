@@ -20,9 +20,9 @@ SuperMimic (Liao et al., arXiv 2610.28480; code: `HybridRobotics/supermimic`, Ap
 1. **Collect:** run the current policy in the simulator with small action noise; store transitions in a replay buffer.
 2. **Fit the world model:** a deterministic MLP learns
 
-$$x_{t+1},\ r_t,\ o_t,\ d_t = f_\theta(x_t, a_t, c)$$
+$$x_{t+1} = f_\theta(x_t, a_t, c)$$
 
-   (next full simulator state, reward, noise-free observation, termination), conditioned on physics settings $c$, trained on 8-step autoregressive windows.
+   (next simulator state), conditioned on physics settings $c$, trained on 8-step autoregressive windows. Reward $r(x)$, soft termination and the policy's observations $o(x)$ are hand-written differentiable functions of the predicted state, not learned (see `docs/decisions.md`).
 3. **Improve the policy:** from real buffer states, roll out 32 imagined steps in the frozen model and backpropagate
 
 $$J(\phi) = \sum_{t=0}^{31} \gamma^t r_t + \gamma^{32} V(x_{32})$$
@@ -75,7 +75,7 @@ All models predict the **full simulator state** (as in SuperMimic), not just the
 | D0 | Diffusion world model: $p(x_{t+1} \mid x_t, a_t)$ by denoising | RQ2 |
 | D1 | D0 + best of the M1/M2 heads | RQ2 + RQ3 |
 
-Contact labels come from RoTO's binary tactile signal, so the classification head needs no extra simulator instrumentation.
+Contact labels come from RoTO's binary tactile signal, so the classification head needs no extra simulator instrumentation. Because RoTO's policy observes contacts, imagined rollouts need predicted contacts in any case; M0 must either include a contact predictor or use a policy without tactile input (open question, see `docs/decisions.md`).
 
 ### 4.2 Gradients through a diffusion model
 
