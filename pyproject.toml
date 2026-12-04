@@ -7,6 +7,7 @@ authors = [
 ]
 requires-python = ">=3.12,<3.14"
 dependencies = [
+    "matplotlib>=3.11.2",
     "mjlab>=1.6.1",
     "modal>=1.7.0",
     "rsl-rl-lib>=5.4.2",

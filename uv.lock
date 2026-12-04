@@ -571,6 +571,7 @@ name = "dodo-contact-wm"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "matplotlib" },
     { name = "mjlab" },
     { name = "modal" },
     { name = "rsl-rl-lib" },
@@ -585,6 +586,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "matplotlib", specifier = ">=3.11.2" },
     { name = "mjlab", specifier = ">=1.6.1" },
     { name = "modal", specifier = ">=1.7.0" },
     { name = "rsl-rl-lib", specifier = ">=5.4.2" },
