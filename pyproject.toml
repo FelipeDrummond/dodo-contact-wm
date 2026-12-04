@@ -9,8 +9,16 @@ requires-python = ">=3.12,<3.14"
 dependencies = [
     "mjlab>=1.6.1",
     "modal>=1.7.0",
+    "rsl-rl-lib>=5.4.2",
+    "tensordict>=0.15.6",
+    "torch>=2.15.0",
 ]
 
 [build-system]
 requires = ["uv_build>=0.9.26,<0.10.0"]
 build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]

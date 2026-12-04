@@ -58,3 +58,15 @@ The model loss is a weighted per-group MSE over 8-step autoregressive windows.
 
 Verdict: option A holds. About 1,100 lines port as-is; the task-specific parts would have
 to be written for either option.
+
+## 2026-12-04: SuperMimic core ported (LAT-38)
+
+`src/dodo_contact_wm/supermimic/`: `Dynamics`, replay buffer, world-model learner, BPTT and
+actor-critic policy learners, learner utilities, copied from 5fb9229 with minimal edits
+(listed in each file's header). Task-specific code sits behind two protocols in
+`interfaces.py` (`StateRepresentation`, `WorldModelEnv`). CPU tests on a toy linear system:
+`uv run pytest tests`.
+
+**Open issue:** the optimizers use `torch.optim.Muon` (torch >= 2.9), but the Isaac Lab
+2.3.2 image has torch 2.7. When training on Modal, either install a newer torch in the
+image (Isaac Lab requires only `torch>=2.7`, so this may work) or replace Muon with Adam.
