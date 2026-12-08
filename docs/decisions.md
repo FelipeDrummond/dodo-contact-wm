@@ -106,3 +106,78 @@ Notes: Isaac Lab 2.3 requires the env reset to run inside `torch.inference_mode(
 stepping does (as in RoTO's play.py). `alive_frac` is 0 at the end of every window, i.e.
 every env is done by the last step; this does not change the rotation counter read there,
 and it was not investigated further.
+
+## 2026-12-08: RoTO PPO training throughput on Modal L4 / L40S (LAT-36, P0.3a)
+
+`modal_apps/roto_train_bench.py` + `scripts/roto_train_bench.py`: RoTO's own training path
+(`train_one_seed` from `scripts/common_utils.py`), Shadow Hand Baoding, `rl_only_pt`,
+4096 envs, seed 0, capped at 20M steps. Measurement only, not a usable training run.
+
+  uv run modal run modal_apps/roto_train_bench.py --gpu L4 --max-steps-m 20
+  uv run modal run modal_apps/roto_train_bench.py --gpu L40S --max-steps-m 20
+
+**Why a wrapper instead of `train.py`:** `train.py` passes unknown args into `sys.argv` "for
+Hydra" but never calls a Hydra main, so overrides such as
+`agent.trainer.max_global_timesteps_M=20` are silently ignored. It also calls `main()` twice.
+The wrapper sets `trainer.max_global_timesteps_M` and `experiment.wandb = 0` in the agent
+config (plus `WANDB_MODE=disabled`), flushes TensorBoard every 10 s, and exits with
+`os._exit(0)` after training, because `simulation_app.close()` hung for more than 150 s after
+the L4 run had finished (that run was killed by the wall limit after training; no data lost).
+No RoTO or Isaac Lab patches were needed on Isaac Sim 5.1 / Isaac Lab 2.3.2.
+
+**Step accounting:** 100 of the 4096 envs are eval envs, so the trainer's `global_step` counts
+3996 training envs per sim step. A PPO iteration is 32 x 3996 = 127,872 training steps
+(131,072 sim env-steps including eval envs). Rates below are training steps/s, measured from
+the wall times of the 9 TensorBoard eval points (every 599 x 3996 = 2.39M steps), excluding
+the first interval. (multimodal_rl 4ac55e8 does not write per-update losses to TensorBoard.)
+
+| | L4 | L40S |
+|---|---|---|
+| Kit ready (`AppLauncher`) | 17.2 s | 14.6 s |
+| Env built, training starts | 62.1 s | 48.1 s |
+| Steady state, 2.39M -> 19.15M steps | 625.1 s, **26,803 steps/s** | 370.6 s, **45,212 steps/s** |
+| Per-interval range (2.39M steps each) | 26,295 - 28,052 steps/s | 43,574 - 46,551 steps/s |
+| Time per PPO iteration (127,872 steps) | 4.77 s | 2.83 s |
+| Sim env-steps/s incl. eval envs (x 4096/3996) | 27,474 | 46,343 |
+| Peak GPU memory (nvidia-smi, 5 s polling) | 5,599 MiB | 6,236 MiB |
+
+**Published runs, for scale:** the seven `shadow_rl_only_pt` TB logs show 772 updates over
+199.6M steps, i.e. 258,944 steps per update = 32 x 8092, so **the paper used 8192 envs**, not
+4096 (also consistent with eval points every 4.85M = 600 x 8092 steps). They ran at about
+34,600 - 39,600 steps/s (about 1.4 - 1.6 h per run) on an unnamed local GPU. At 4096 envs, a
+200M-step run does 1,564 PPO updates instead of 772, so it is not the same training recipe;
+8192 envs was not measured here.
+
+**Early learning curve** (eval envs, deterministic policy; published eval points fall at
+slightly different steps):
+
+| Steps | `mean_eval_return` L4 / L40S | Published (6 seeds), nearest step | `num_rotations` ours / published |
+|---|---|---|---|
+| 4.79M | 68.2 / 69.0 | 4.85M: 4.6 - 58.8 | 0.00 / 0.00 |
+| 9.57M | 78.8 / 78.2 | 9.7M: 49.1 - 83.4 | 0.00 / 0.00 - 0.06 |
+| 14.36M | 79.7 / 78.6 | 14.5M: 70.9 - 84.1 | 0.00 / 0.00 - 0.03 |
+| 19.15M | 80.7 / 80.9 | 19.4M: 70.4 - 87.8 | 0.00, 0.02 / 0.00 - 0.02 |
+
+Rotations are still about 0 at 20M steps in both, so this only says the early return curve is
+within the published range, not that training reproduces. The two GPUs give nearly identical
+curves for the same seed, as expected; they are not bitwise identical.
+
+**Cost estimate.** Prices from modal.com/pricing and `modal billing rates` (2026-12-08):
+L4 $0.000206/s ($0.74/h), L40S $0.000553/s ($1.99/h). CPU ($0.0473/core/h) and memory
+($0.008/GiB/h) are billed on top; from `modal billing report` for these two runs they added
+19.1% of the GPU cost on L4 ($0.0380 on $0.1995) and 9.1% on L40S ($0.0238 on $0.2620).
+Run time = steps / steady rate + startup (62.1 s L4, 48.1 s L40S); excludes image pull and
+container start, and assumes the steady rate holds for the whole run (not checked beyond 20M).
+
+| | L4 | L40S |
+|---|---|---|
+| (a) 200M steps | 200e6/26,803 + 62 = 7,524 s = 2.09 h; x $0.000206 = **$1.55** GPU, $1.85 total | 200e6/45,212 + 48 = 4,472 s = 1.24 h; x $0.000553 = **$2.47** GPU, $2.70 total |
+| (b) 50M steps | 50e6/26,803 + 62 = 1,928 s = 0.54 h; **$0.40** GPU, $0.47 total | 50e6/45,212 + 48 = 1,154 s = 0.32 h; **$0.64** GPU, $0.70 total |
+| (c) 5 seeds x 200M | 5 x 7,524 s = 10.45 GPU-h (2.09 h wall if parallel); **$7.75** GPU, $9.23 total | 5 x 4,472 s = 6.21 GPU-h (1.24 h wall if parallel); **$12.36** GPU, $13.49 total |
+
+L40S is 1.69x faster but 2.68x the price per second, so L4 is about 1.6x cheaper per step;
+L40S is the choice only when wall time matters. A full run needs a function timeout above 2 h
+(L4) or 1.25 h (L40S), or checkpoint/resume.
+
+Modal calls made: L4, 964 s in the function (training done at 810 s, then the close hang),
+billed $0.2375; L40S, 493 s, billed $0.2858.
