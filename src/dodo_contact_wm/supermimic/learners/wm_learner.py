@@ -1,6 +1,7 @@
 # Adapted from HybridRobotics/supermimic @ 5fb9229 (Apache-2.0, see LICENSE in this directory).
 # Changes: humanoid nominal-error fields replaced by the representation's nominal_errors;
-#   torch.compile only on CUDA.
+#   torch.compile only on CUDA; WorldModelLearnerCfg.action_key selects the replay key the
+#   model is conditioned on (LAT-41).
 """World model learner (supervised training)."""
 
 from __future__ import annotations
@@ -30,6 +31,9 @@ class WorldModelLearnerCfg:
   num_batches: int = 10
   batch_size: int = 2048
   horizon: int = 8
+  # Replay-buffer key of the action the model is conditioned on: "action" (executed)
+  # or "intended_action" (policy output before any noise the sim applied).
+  action_key: str = "action"
 
 
 class WorldModelLearner:
@@ -69,7 +73,7 @@ class WorldModelLearner:
 
     ``actions`` are raw policy outputs (what the replay buffer stores); the
     action normalizer sees proc (matching what ``forward`` feeds the MLP after
-    ``Dynamics.proc``).
+    ``Dynamics.proc``). Pass the replay field named by ``cfg.action_key``.
     """
     rep_states = self.representation.represent(states)
     rep_states_flat = rep_states.reshape(-1, rep_states.shape[-1])
@@ -91,7 +95,7 @@ class WorldModelLearner:
     self.dynamics.train()
     for p in self._all_params:
       p.requires_grad_(True)
-    batches = torch.stack([td.select("state", "action", "sim_ctx") for td in data])
+    batches = torch.stack([td.select("state", self.cfg.action_key, "sim_ctx") for td in data])
     return self._captured_update(batches)
 
   def _update_from(self, batches: TensorDict) -> dict[str, torch.Tensor]:
@@ -99,7 +103,7 @@ class WorldModelLearner:
 
     for td in batches.unbind(0):
       full_states = td["state"]
-      actions = td["action"]
+      actions = td[self.cfg.action_key]
 
       all_rep_states = self._compiled_represent(full_states)
 
