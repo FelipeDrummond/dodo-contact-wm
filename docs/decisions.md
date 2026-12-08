@@ -15,8 +15,14 @@ P0.2/P0.3 check this against the published checkpoint and logs before any compar
 The pip resolver also picked skrl 2.1.2 and rsl-rl-lib 3.0.1 (RoTO used 1.4.3 / 2.3.3);
 pin them if `multimodal_rl` breaks.
 
-Image (`modal_apps/isaac_smoke.py`): builds in about 4 min, then cached. GPU run pending:
-the Modal workspace needs a payment method for GPU functions.
+Image (`modal_apps/isaac_smoke.py`): about 7.5 min to build from scratch, then cached. The
+slim CUDA base image lacks the OpenMP runtime, so `libgomp1` is installed explicitly; without
+it Isaac's USD libraries fail to load.
+
+**Smoke test (2026-12-08), Isaac-Cartpole-Direct-v0 headless on a Modal L4:** no errors.
+Kit startup 15.3 s; 1024 envs x 500 random-action steps in 4.77 s, i.e. about 107k
+env-steps/s. Cartpole is far cheaper than the Shadow Hand, so this says nothing about RoTO's
+throughput; P0.3 measures that.
 
 ## 2026-12-02: SuperMimic port plan, option A (LAT-37)
 

@@ -22,6 +22,7 @@ image = (
     # X/GL libs Kit loads even when headless, plus the Vulkan loader.
     "libglu1-mesa", "libgl1", "libegl1", "libxrender1", "libxt6", "libsm6",
     "libice6", "libxrandr2", "libxi6", "libxinerama1", "libxcursor1", "libvulkan1",
+    "libgomp1",  # OpenMP runtime; Isaac's USD libraries fail to load without it
   )
   .pip_install(
     "torch==2.7.0", "torchvision==0.22.0",
