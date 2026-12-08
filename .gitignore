@@ -4,3 +4,4 @@ __pycache__/
 .DS_Store
 outputs/
 .claude/settings.local.json
+.claude/worktrees/
