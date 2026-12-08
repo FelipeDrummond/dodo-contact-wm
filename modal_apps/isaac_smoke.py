@@ -2,10 +2,7 @@
 
 Builds an image with Isaac Sim 5.1.0 + Isaac Lab 2.3.2, then steps the stock
 Cartpole task with random actions.
-
-RoTO's environment.yml pins Isaac Sim 4.5 / Isaac Lab 2.1, but those need
-Python 3.10, which Modal's image builder no longer accepts. 5.1 / 2.3 need
-Python 3.11 and keep the isaaclab 2.x API RoTO uses.
+Image: dodo_contact_wm.modal_images.isaac_image.
 
   uv run modal run modal_apps/isaac_smoke.py                # default GPU (L4)
   uv run modal run modal_apps/isaac_smoke.py --gpu L40S --num-envs 4096
@@ -13,35 +10,9 @@ Python 3.11 and keep the isaaclab 2.x API RoTO uses.
 
 import modal
 
-ISAACSIM = "5.1.0"
-ISAACLAB = "2.3.2.post1"
+from dodo_contact_wm.modal_images import isaac_image
 
-image = (
-  modal.Image.from_registry("nvidia/cuda:12.8.1-runtime-ubuntu22.04", add_python="3.11")
-  .apt_install(
-    # X/GL libs Kit loads even when headless, plus the Vulkan loader.
-    "libglu1-mesa", "libgl1", "libegl1", "libxrender1", "libxt6", "libsm6",
-    "libice6", "libxrandr2", "libxi6", "libxinerama1", "libxcursor1", "libvulkan1",
-    "libgomp1",  # OpenMP runtime; Isaac's USD libraries fail to load without it
-  )
-  .pip_install(
-    "torch==2.7.0", "torchvision==0.22.0",
-    index_url="https://download.pytorch.org/whl/cu128",
-  )
-  .pip_install(
-    f"isaaclab[isaacsim,all]=={ISAACLAB}",
-    f"isaacsim[all,extscache]=={ISAACSIM}",
-    extra_index_url="https://pypi.nvidia.com",
-  )
-  .env({
-    "OMNI_KIT_ACCEPT_EULA": "YES",
-    "ACCEPT_EULA": "Y",
-    "PRIVACY_CONSENT": "Y",
-    "NVIDIA_DRIVER_CAPABILITIES": "all",
-  })
-)
-
-app = modal.App("isaac-smoke", image=image)
+app = modal.App("isaac-smoke", image=isaac_image.add_local_python_source("dodo_contact_wm"))
 
 
 @app.function(gpu="L4", timeout=1800)

@@ -76,3 +76,33 @@ actor-critic policy learners, learner utilities, copied from 5fb9229 with minima
 **Open issue:** the optimizers use `torch.optim.Muon` (torch >= 2.9), but the Isaac Lab
 2.3.2 image has torch 2.7. When training on Modal, either install a newer torch in the
 image (Isaac Lab requires only `torch>=2.7`, so this may work) or replace Muon with Adam.
+
+## 2026-12-08: Published RoTO checkpoints reproduce on Isaac Sim 5.1 (LAT-35)
+
+`modal_apps/roto_eval.py` + `scripts/roto_eval.py` (RoTO 0fa344e, multimodal_rl 4ac55e8,
+installed in `dodo_contact_wm.modal_images.roto_image`). Checkpoints from
+`roto_paper_results/roto2_icra_results/checkpoints`, in the Modal volume `roto-data`.
+Shadow Hand Baoding, `rl_only_pt` (proprioception + binary touch), deterministic actions,
+512 envs x 3 episodes of 10 s on an L4. `num_rotations` is read as multimodal_rl's trainer
+logs it (counter mean over envs at the end of the episode).
+
+| Checkpoint | Rotations per episode | Mean return |
+|---|---|---|
+| shadow_baoding_blind_trial37 | 29.03, 28.71, 28.66 | 360.9, 357.9, 360.2 |
+| shadow_baoding_blind | 34.76, 35.62, 35.41 | 408.7, 427.3, 428.0 |
+
+The published TensorBoard logs for `shadow_rl_only_pt`
+(`roto2_icra_results/icra/baoding/shadow_rl_only_pt`) have a best seed ending at
+29.14 rotations / return 347.5, which `trial37` matches within episode-to-episode noise.
+There is no log for `shadow_baoding_blind`. So the Isaac Sim 4.5 -> 5.1 change does not
+visibly change this policy's performance.
+
+**Baseline variance across seeds:** the seven logged runs (about 199M env steps each) end at
+9.57, 29.14, 2.18, 0.00, 0.00 and 0.03 rotations; the seventh event file has no scalars.
+The tuned PPO baseline fails on half its seeds, so comparisons need more than 3 seeds or a
+fixed per-seed budget, and should report the distribution, not just the mean.
+
+Notes: Isaac Lab 2.3 requires the env reset to run inside `torch.inference_mode()` when
+stepping does (as in RoTO's play.py). `alive_frac` is 0 at the end of every window, i.e.
+every env is done by the last step; this does not change the rotation counter read there,
+and it was not investigated further.
