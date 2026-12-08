@@ -53,7 +53,7 @@ Contact makes the dynamics close to discontinuous. Even an exact copy of the sim
 ## 3. Research questions
 
 - **RQ1 (SuperMimic on RoTO):** How does SuperMimic compare with RoTO's tuned PPO baselines on Baoding and Bounce, in final score, environment steps and GPU-hours?
-- **RQ2 (diffusion world model):** Does a diffusion world model give smoother, more useful $\partial r / \partial a$ than SuperMimic's deterministic model, and does this improve learning speed or final score on the same tasks?
+- **RQ2 (distributional vs mean world model):** When does a model of the outcome distribution (diffusion) give more useful $\partial r / \partial a$ than a model of the mean (SuperMimic's MSE-trained MLP), and does this improve learning speed or final score? The P3.0 toy (`docs/p3_0_toy_diffusion.md`) found that smoothing comes from outcome spread in the training data, not from the model class: with a quadratic reward the mean model was more accurate. Expected cases where a distributional model helps: rewards strongly nonlinear in the state, event rewards with a smooth surrogate, and multi-step rollouts (P3.1). Ablation in all phases: train the world model on the policy's intended action instead of the executed one, which gives smoothed gradients even with the mean model (P1.2).
 - **RQ3a (proprioception head):** Does predicting the proprioceptive observation as an explicit output of the (full-state) world model improve prediction accuracy or policy learning?
 - **RQ3b (contact as classification):** Does predicting per-fingertip contact as a binary classification target, instead of as part of a continuous regression, improve prediction near contact and policy learning?
 
