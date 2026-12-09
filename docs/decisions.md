@@ -181,3 +181,76 @@ L40S is the choice only when wall time matters. A full run needs a function time
 
 Modal calls made: L4, 964 s in the function (training done at 810 s, then the close hang),
 billed $0.2375; L40S, 493 s, billed $0.2858.
+
+## 2026-12-08: One full PPO baseline run; seed 0 fails like half the published seeds (LAT-36, P0.3b)
+
+`modal_apps/roto_train.py`, Shadow Hand Baoding, `rl_only_pt`, 8192 envs, seed 0, 200M steps,
+L4, detached. Finished cleanly in 7,186 s (2.0 h). Outputs in volume `roto-data:/runs/baoding_rl_only_pt_8k_s0/`
+and locally in `outputs/p0_3b/`. Steady rate from TensorBoard wall times: 28,233 training steps/s.
+(An earlier progress-bar estimate of ~43k steps/s was wrong.)
+
+Training-time eval (`num_rotations` / `mean_returns`), ours vs the six published seeds
+(`roto_paper_results` f26da35, `icra/baoding/shadow_rl_only_pt`):
+
+| Run | 48M | 102M | 150M | 199M |
+|---|---|---|---|---|
+| **ours, seed 0** | 0.00 / 80.9 | 0.00 / 83.5 | 0.00 / 82.4 | **0.00 / 76.6** |
+| published A | 0.01 / 87.9 | 0.00 / 90.2 | 1.46 / 90.5 | 9.57 / 176.2 |
+| published B | 0.00 / 82.7 | 7.54 / 155.4 | 20.68 / 274.6 | 29.14 / 347.5 |
+| published C | 0.03 / 84.9 | 0.06 / 85.2 | 0.00 / 85.6 | 2.18 / 107.4 |
+| published D, E, F | about 0 / 82-89 | about 0 / 82-89 | about 0 / 86-87 | 0.00-0.03 / 84-90 |
+
+Our seed sits on the same plateau as the failing published seeds (return about 80-90, no
+rotations). The best checkpoint has a max of 0.02 rotations, so it was not evaluated separately.
+Counting our run, 1 of 7 seeds reaches the published headline result (29 rotations) and 2 of 7
+exceed 5 rotations. **Consequence:** this baseline is bimodal. Any comparison against it (and
+IC.1 in LAT-44) needs either many seeds (about 10 per cell) reporting the success fraction, or a
+more reliable recipe first (e.g. longer training; the successful seeds were still rising at 200M).
+
+## 2026-12-08: Two runs per L4 do not pay off (LAT-36, P0.3c)
+
+`modal_apps/roto_throughput.py`: 8192 envs, 15M steps, cpu=8 requested, nvidia-smi sampled every
+5 s. Rates are training steps/s from TensorBoard wall times, first interval excluded (only 3
+intervals per run, so about +-5%).
+
+| Config | Steps/s per run | Total steps/s | GPU memory | GPU util (median) |
+|---|---|---|---|---|
+| 1 run, default CPU (the full run above) | 28,233 | 28,233 | 8.3 GB | 29-57% (spot checks) |
+| 1 run, cpu=8 | 30,710 | 30,710 | 8.3 GB | 54% |
+| 2 runs, cpu=8 | 18,991 / 19,030 | 38,021 | 16.6 GB | 86% |
+
+Two runs fill the GPU (86% util) and give 1.35x the total throughput, but each run is 1.6x
+slower, and the 8 CPU cores ($0.38/h) cost about half the L4 itself ($0.74/h). Per 200M-step
+seed: 1 run/L4 ≈ 2.0 h, ≈ $1.76; 2 runs/L4 ≈ 2.9 h wall, ≈ $1.65. A 3rd run would not fit
+(about 25 GB on a 24 GB L4). **Decision:** multi-seed baselines run as one seed per L4
+container, launched in parallel. The low single-run utilisation most likely comes from per-step Python and
+kernel-launch overhead in the PPO loop (not profiled); more CPU cores gave only +9%.
+
+## 2026-12-09: Shadow Baoding dataset recorded; Baoding state code matches the simulator (LAT-48)
+
+`modal_apps/roto_record.py` + `scripts/roto_record.py` (field list in the script's docstring).
+Volume `roto-data:/datasets/baoding_v1/{blind,trial37,failed_s0}.pt`, 746 MB each; checks in
+`outputs/p0_7/baoding_v1/`. Each file has 1200 steps x 512 envs = 614,400 transitions (about
+1.84M in total), stored as `{"data", "meta"}` with tensors shaped (steps, envs, ...).
+Dimensions: full state 74, prop 80, touch 17, actions 20.
+
+Env i has Gaussian action noise of std [0, 0.05, 0.1, 0.2][i % 4] added to the deterministic
+action. **Split:** test = envs 448-511, train = envs 0-447. This keeps episodes whole and all
+noise levels in both sets. `next_state` is taken before the env reset and before the goal update.
+
+Checks against the simulator, over all 1.84M transitions: reward error at most 1e-6; goal rule,
+termination and state continuity exact. Median ball position error of the semi-implicit
+integration, given the true velocities, is 0.2-0.8 mm per step and coordinate (success tolerance 10 mm).
+
+| Policy | Goal switches per 600 steps, noise 0 / 0.2 | Terminations / time-outs |
+|---|---|---|
+| blind | 36.9 / 36.0 | 118 / 919 |
+| trial37 | 29.0 / 28.9 | 38 / 988 |
+| failed_s0 | 0.0 / 0.0 | 0 / 1024 |
+
+The zero-noise rates agree with the P0.2 evaluation (about 35 and 29 rotations).
+
+**Limitation:** noise of std 0.2 barely changes behaviour and only 156 episodes end in a drop, so
+the data covers a narrow region around three policies. Use it for open-loop model tests. A policy
+optimised through a model trained only on it would soon leave the data; SuperMimic's loop
+avoids this by collecting new data as the policy changes.

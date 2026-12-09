@@ -89,7 +89,7 @@ GOAL_BONUS = 10.0  # compute_rewards, baoding.py:535
 DENSE_SCALE = 0.1  # baoding.py:534
 DENSE_STD = 0.1  # distance_reward default, baoding.py:523
 
-SHADOW_NUM_JOINTS = 24  # Isaac Lab Shadow hand USD (20 actuated, shadow.py:63-66); unverified here
+SHADOW_NUM_JOINTS = 24  # Isaac Lab Shadow hand USD (20 actuated, shadow.py:63-66)
 
 # Full-state slices (see module docstring).
 GOAL_1, GOAL_2 = slice(0, 3), slice(3, 6)
@@ -278,7 +278,7 @@ class BaodingRepresentation(nn.Module):
 def read_full_state(env: Any) -> torch.Tensor:
   """Full state of a live RoTO ``BaodingShadowEnv``, shape (num_envs, 26 + 2 * num_joints).
 
-  UNTESTED: needs Isaac Sim. Call after ``env.step`` (goals switched, done envs reset).
+  Needs Isaac Sim; checked against it by scripts/roto_record.py (LAT-48). Call after ``env.step`` (goals switched, done envs reset).
   Attributes: ``ball_{1,2}_goal_pos`` (``baoding.py:449-459``), ``reset_goal_{1,2}_buf``
   (``baoding.py:289-290``), ``ball_{1,2}.data.root_pos_w`` minus ``scene.env_origins``
   (``baoding.py:373-374``), ``ball_{1,2}.data.root_lin_vel_w`` (``baoding.py:361``),
