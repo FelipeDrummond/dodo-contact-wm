@@ -254,3 +254,103 @@ The zero-noise rates agree with the P0.2 evaluation (about 35 and 29 rotations).
 the data covers a narrow region around three policies. Use it for open-loop model tests. A policy
 optimised through a model trained only on it would soon leave the data; SuperMimic's loop
 avoids this by collecting new data as the policy changes.
+
+## 2026-12-09: Swapped-touch dataset, and how much the published policies rely on touch (LAT-49)
+
+The policies that recorded `baoding_v1` read touch, so their actions (part of `prop`) can reveal the
+contacts to a model that gets no touch. `roto_record.py --swap_touch` feeds the policy in env i the
+touch of env i-4 (same action noise). Volume `roto-data:/datasets/baoding_swaptouch_v1/`, otherwise
+the same format. Goal switches per 600 steps without noise fall from 36.9 to 16.8 (`blind`) and from
+29.0 to 6.0 (`trial37`), with about 3,000 drops. These trained policies depend on touch; that does
+not show that a policy trained without touch would do worse.
+
+## 2026-12-09: History does not replace touch for predicting contacts; it partly does for the balls (LAT-49, IC.0b)
+
+`scripts/ic0b_history.py`, results in `outputs/ic0b/v1/`. From K frames of `prop` (with or without
+touch) up to t, plus the action at t, predict the contacts at t + 1 and the balls at t + 1. The two
+balls are identical, so ball errors are up to swapping them. Swapped-touch data, GRU, test envs
+448-511, mean of 3 seeds. Seed std is at most 0.002 for the contact loss and 0.23 mm for the balls.
+
+Contact loss (NLL, lower is better) and ball position error at t + 1, `blind` / `trial37`:
+
+| History K | Contacts, no touch | Contacts, touch | Balls mm, no touch | Balls mm, touch |
+|---|---|---|---|---|
+| 1 | 0.180 / 0.201 | 0.161 / 0.183 | 6.53 / 8.20 | 6.00 / 7.51 |
+| 4 | 0.181 / 0.202 | 0.165 / 0.186 | 6.40 / 7.70 | 5.48 / 6.52 |
+| 16 | 0.187 / 0.206 | 0.162 / 0.183 | 6.06 / 6.96 | 4.72 / 5.75 |
+| 64 | 0.190 / 0.209 | 0.162 / 0.184 | 6.19 / 7.26 | 4.76 / 5.86 |
+| No change (reads the true contacts and balls at t) | 0.440 / 0.459 | same | 5.01 / 4.57 | same |
+| Policy mean | 0.613 / 0.618 | same | 23.1 / 26.1 | same |
+
+- **Contacts:** one frame of `prop` already gives most of it (AUROC 0.97 for the current contacts).
+  It includes the joint position error, which reacts to load. More history does not help, and the
+  gap to touch stays.
+- **Balls:** 16 frames without touch match or beat 1 frame with touch, but not touch with the same
+  history. History helps more when touch is also there (about 21-23% against 7-15%).
+- **64 frames are never better than 16.** Long-history models overfit: their best checkpoint comes
+  early. More data could change this.
+- `failed_s0` barely moves the balls, so all its cells are close (1.4-1.7 mm).
+- The MLP on stacked frames agrees, and gets worse at K = 64.
+- **Action leak:** on `baoding_v1`, one frame without touch gives AUROC 0.998 for the current contacts,
+  against 0.967 on swapped touch (MLP). Behaviour also differs between the two datasets, so this
+  is not purely the leak. `baoding_v1` must not be used to claim that contacts can be recovered.
+
+Limits: same three policies in training and test, windows need 64 earlier frames in the episode,
+one-step supervised prediction rather than control.
+
+**Recommendation for LAT-44 (to confirm):** do not run it yet. Going from 4 to 16 frames without
+touch improves the balls by only 5-10%. PPO seeds are bimodal, so 3 cells x 10 seeds (about $53)
+would probably not resolve such an effect. If it runs: `prop` + touch / 4, `prop` / 4, `prop` / 16,
+10 seeds per cell, and no 64-frame cell.
+
+## 2026-12-09: First Baoding world model: 33-frame training windows make 32-step predictions usable (LAT-50, P1.4)
+
+`scripts/p1_4_world_model.py`. SuperMimic's world model (3 x 2048 MLP, batch 2048, lr 2e-4, 3000
+updates of 10 gradient steps) on `baoding_v1`, train envs 0-447. Scored on 4096 open-loop windows per
+policy from test envs 448-511, replaying the recorded actions. 3 seeds, mean over seeds. Results in
+`outputs/p1_4/{v1,windows}/`, models in `roto-data:/p1_4/`.
+
+**SuperMimic's 8-frame window** (`v1`). Mean ball position error in mm at 1 / 8 / 16 / 32 / 60 steps:
+
+| Version | blind | trial37 | failed_s0 |
+|---|---|---|---|
+| executed action | 1.35 / 4.56 / 14.9 / 71.5 / 201 | 2.18 / 6.10 / 11.9 / 42.6 / 105 | 0.64 / 2.00 / 9.3 / 51.2 / 109 |
+| intended action | 1.39 / 4.58 / 15.3 / 73.6 / 259 | 2.20 / 6.13 / 11.6 / 33.4 / 100 | 0.71 / 2.17 / 9.9 / 47.3 / 163 |
+| trained without trial37 | 1.30 / 4.36 / 14.1 / 54.7 / 155 | 4.25 / 28.4 / 33.6 / 35.6 / 49.5 | 0.64 / 1.91 / 8.8 / 49.8 / 153 |
+| balls stay still | 5.9 / 34.0 / 40.1 / 10.2 / 13.8 | 6.9 / 31.5 / 44.0 / 32.0 / 43.9 | 1.0 / 3.2 / 3.9 / 4.4 / 4.7 |
+| constant velocity | 2.7 / 47.9 / 105 / 185 / 361 | 4.4 / 61.7 / 126 / 241 / 440 | 1.3 / 11.4 / 22.5 / 44.7 / 83.9 |
+
+"Balls stay still" looks good near 32 steps for `blind` only because its rotation nearly repeats.
+
+**Training window** (`windows`, executed action, fresh runs). Same metric at 8 / 16 / 32 / 60 steps:
+
+| Window | blind | trial37 | failed_s0 | Training time |
+|---|---|---|---|---|
+| 8 | 4.46 / 14.5 / 72.8 / 185 | 6.10 / 12.0 / 41.6 / 101 | 1.96 / 9.7 / 60.0 / 190 | 19 min |
+| 17 | 3.40 / 3.99 / 10.7 / 11.2 | 4.77 / 5.20 / 12.1 / 21.5 | 1.43 / 1.55 / 9.3 / 7.1 | 36 min |
+| **33** | 3.56 / 3.74 / **3.99** / 9.8 | 4.75 / 4.88 / **5.05** / 5.6 | 1.45 / 1.44 / **1.53** / 7.9 | 66 min |
+
+| At 32 steps, blind / trial37 | Window 8 | Window 17 | Window 33 |
+|---|---|---|---|
+| Predictions within 10 mm (success tolerance) | 0% / 4% | 49% / 49% | 98% / 98% |
+| Mean joint error (rad) | 1.09 / 0.54 | 0.18 / 0.22 | 0.05 / 0.06 |
+| Goal bonuses foreseen (recall) | 61% / 57% | 86% / 96% | 93% / 99% |
+| Return correlation | 0.27 / 0.53 | 0.24 / 0.69 | 0.37 / 0.91 |
+| Ball error in mm, given the true joints | 5.8 / 6.5 | 4.6 / 5.2 | 4.5 / 5.0 |
+
+- **Cause of the blow-up: joint drift.** Given the true joints at every step, even the 8-frame model
+  keeps the balls at about 6 mm out to 60 steps. Training as far as the model is rolled out removes
+  the drift. One-step error is unchanged (1.40 against 1.35 mm, `blind`).
+- **Contact changes** are harder but not a failure point. One-step error with / without a contact change,
+  33 frames: 1.48 / 0.86 mm (`blind`), 2.27 / 1.70 mm (`trial37`).
+- **Past the training window it can still drift**: at 60 steps the seeds disagree (9.8 +- 5.7 mm, `blind`).
+- **Executed against intended action (LAT-41):** executed is slightly better at short range; differences
+  at 32 steps are within seed spread. Says nothing about gradients, the reason for the ablation.
+- **Unseen policy:** the 8-frame model does not transfer to `trial37`. Not retested with 33 frames.
+
+**Decision:** build the full training loop, with a 33-frame world-model window (32 predictions, equal to
+SuperMimic's policy horizon) instead of 8. Each update takes about 3.4x longer (1.3 s against 0.4 s on an L4).
+
+**Limits:** the model replays recorded actions of policies it was trained on, and those actions carry
+information about the state (see the leak above). A policy optimised through the model will choose
+new actions, so expect larger errors there. Gradient quality is untested.

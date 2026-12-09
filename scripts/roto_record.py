@@ -11,7 +11,9 @@ to the policy's deterministic action. All tensors are (steps, envs, ...) float32
   reward; terminated, truncated (bool)
 
 Isaac Lab resets done envs inside step(), so next_state is captured by wrapping _get_rewards.
-The step after a done one starts a new episode. Split train/test by env, which keeps episodes
+With --swap_touch the policy in env i sees the touch of env i - 4 (same noise std), so its
+actions carry no private information about env i's contacts (LAT-49). "tactile" in the data is
+always env i's own touch. The step after a done one starts a new episode. Split train/test by env, which keeps episodes
 whole. Also writes checks.json: our reward, goal rule and termination against the simulator.
 """
 
@@ -30,6 +32,7 @@ parser.add_argument("--checkpoint", required=True)
 parser.add_argument("--num_envs", type=int, default=512)
 parser.add_argument("--steps", type=int, default=1200)
 parser.add_argument("--seed", type=int, default=0)
+parser.add_argument("--swap_touch", action="store_true", help="feed the policy another env's touch")
 parser.add_argument("--out", required=True)
 AppLauncher.add_app_launcher_args(parser)
 args_cli, hydra_args = parser.parse_known_args()
@@ -107,7 +110,12 @@ def main() -> None:
   with torch.inference_mode():
     obs, _ = env.reset(hard=True)
     for t in range(args_cli.steps):
-      mean = agent.policy.act(encoder(obs), deterministic=True)[0]
+      policy_obs = obs
+      if args_cli.swap_touch:
+        own = obs["policy"]["tactile"]
+        other = type(own)([f.roll(4, 0) for f in own._frames])
+        policy_obs = {**obs, "policy": {**obs["policy"], "tactile": other}}
+      mean = agent.policy.act(encoder(policy_obs), deterministic=True)[0]
       action = mean + stds[:, None] * torch.randn_like(mean)
       row = {"state": B.read_full_state(raw), "prop": obs["policy"]["prop"][-1],
              "tactile": obs["policy"]["tactile"][-1], "action_intended": mean, "action": action}
@@ -152,7 +160,7 @@ def main() -> None:
       for k, std in enumerate(NOISE_STDS)},
   }
   log.info("checks %s", json.dumps(checks, indent=1))
-  meta = {"checkpoint": args_cli.checkpoint, "seed": args_cli.seed, "noise_stds": NOISE_STDS,
+  meta = {"checkpoint": args_cli.checkpoint, "seed": args_cli.seed, "swap_touch": args_cli.swap_touch, "noise_stds": NOISE_STDS,
           "env_noise_std": stds.cpu(), "joint_names": raw.robot.joint_names,
           "sensor_names": raw.robot_contact_sensor.body_names,
           "actuated_dof_indices": list(raw.actuated_dof_indices),
