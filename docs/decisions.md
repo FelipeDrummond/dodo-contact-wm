@@ -298,7 +298,7 @@ Contact loss (NLL, lower is better) and ball position error at t + 1, `blind` / 
 Limits: same three policies in training and test, windows need 64 earlier frames in the episode,
 one-step supervised prediction rather than control.
 
-**Recommendation for LAT-44 (to confirm):** do not run it yet. Going from 4 to 16 frames without
+**Decision for LAT-44 (confirmed 2026-12-10):** on hold. Going from 4 to 16 frames without
 touch improves the balls by only 5-10%. PPO seeds are bimodal, so 3 cells x 10 seeds (about $53)
 would probably not resolve such an effect. If it runs: `prop` + touch / 4, `prop` / 4, `prop` / 16,
 10 seeds per cell, and no 64-frame cell.
