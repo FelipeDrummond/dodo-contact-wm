@@ -1,5 +1,5 @@
 # Adapted from HybridRobotics/supermimic @ 5fb9229 (Apache-2.0, see LICENSE in this directory).
-# Changes: none.
+# Changes: added sample_masked and sample_recent (LAT-51).
 from dataclasses import dataclass
 
 import torch
@@ -121,3 +121,38 @@ class ReplayBuffer:
     age_start = torch.searchsorted(csum[env_idx], u[:, None], right=True).squeeze(-1)
     storage_idx = (base + age_start[:, None] + torch.arange(L, device=dev)) % T
     return self._storage[env_idx[:, None], storage_idx]
+
+  def sample_masked(self, sequence_length: int, batch_size: int, recent: int | None = None) -> TensorDict:
+    """Windows from uniformly drawn start frames, which may run past an episode end.
+
+    With ``recent``, only the windows whose first step is among the newest ``recent`` possible starts.
+
+    Needs a ``next_state`` field: the true next state, i.e. the final one (before the reset) on
+    done steps. ``state[:, k + 1]`` is the outcome of step ``k``; ``valid[:, k]`` is False for the
+    steps after the first done, and for the last frame, whose outcome lies outside the window.
+    """
+    L, B, T, n = sequence_length, batch_size, self.buffer_size, self.num_transitions
+    if L - 1 > n:
+      raise RuntimeError(f"no sequences of {L - 1} steps, n={n}")
+    base = self._step if n == T else 0
+    env_idx = torch.randint(self.num_envs, (B, 1), device=self.device)
+    starts = n - L + 2
+    low = 0 if recent is None else max(starts - recent, 0)
+    age = torch.randint(low, starts, (B, 1), device=self.device) + torch.arange(L - 1, device=self.device)
+    w = self._storage[env_idx, (base + age) % T]
+    w = torch.cat([w, w[:, -1:]], dim=1)
+    state = torch.cat([w["state"][:, :1], w["next_state"][:, :-1]], dim=1)
+    ended = (w["terminated"] | w["truncated"]).long()
+    valid = ended.cumsum(1) - ended == 0
+    valid[:, -1] = False
+    return w.exclude("next_state").set("state", state).set("valid", valid)
+
+  def sample_recent(self, sequence_length: int, batch_size: int, recent: int) -> TensorDict:
+    """Contiguous raw windows within the newest ``recent`` steps; they may span episode ends."""
+    L, T, n = sequence_length, self.buffer_size, self.num_transitions
+    if min(recent, n) < L:
+      raise RuntimeError(f"no sequences of {L} steps in the newest {min(recent, n)}")
+    base = self._step if n == T else 0
+    env_idx = torch.randint(self.num_envs, (batch_size, 1), device=self.device)
+    start = torch.randint(max(n - recent, 0), n - L + 1, (batch_size, 1), device=self.device)
+    return self._storage[env_idx, (base + start + torch.arange(L, device=self.device)) % T]

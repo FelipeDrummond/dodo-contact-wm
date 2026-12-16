@@ -354,3 +354,192 @@ SuperMimic's policy horizon) instead of 8. Each update takes about 3.4x longer (
 **Limits:** the model replays recorded actions of policies it was trained on, and those actions carry
 information about the state (see the leak above). A policy optimised through the model will choose
 new actions, so expect larger errors there. Gradient quality is untested.
+
+## 2026-12-10: First SuperMimic loop runs; the world model was blind to drops (LAT-51, P1.5)
+
+`modal_apps/roto_supermimic.py` + `scripts/roto_supermimic.py`: simulator, world model and policy in one
+process on an L4, 4096 envs. Three runs of 20M steps, seed 0. "r" is the replay ratio, "p" the policy
+batches per round. Evaluation: `scripts/roto_supermimic_eval.py`, RoTO's protocol (deterministic, 512 envs x 3
+windows of 599 steps; return up to the first drop), one checkpoint per run, in `outputs/p1_5/eval_short.json`.
+
+| Run | Wall time | Rotations | Return | Steps to first drop (mean) | Goal switches per 600 steps, summed across drops |
+|---|---|---|---|---|---|
+| r16_p1 | 24 min | 0.48 | 9.2 | 67 | 1.9 |
+| r16_p4 | 32 min | 0.27 | 12.1 | 86 | 2.5 |
+| r64_p1 | 61 min | 0.69 | 14.7 | 83 | 4.7 |
+
+PPO at about 19M steps (P0.3a): 0.00-0.02 rotations, return about 81. So these policies rotate earlier than
+PPO but drop the balls early; by return they are far worse. They also see the full state, PPO does not.
+**Goal switches summed across drops are not RoTO's rotations**: RoTO's counter is zeroed at every drop.
+
+**The policy exploits the world model.** From the same states, over the next 32 steps:
+
+| Run | Drop: real / imagined | Goal switches: real / imagined | Real drops the model foresees: own imagination / real actions replayed |
+|---|---|---|---|
+| r16_p1 | 53% / 6% | 0.09 / 0.69 | 11% / 22% |
+| r16_p4 | 29% / 1% | 0.05 / 2.62 | 5% / 13% |
+| r64_p1 | 35% / 5% | 0.12 / 0.83 | 14% / 27% |
+
+**A cause: drops were mostly missing from the training data.** SuperMimic's sampler rejects windows with an
+episode end inside. With our 33 frames, lives shorter than 33 steps are never used: 67%, 68% and 23% of
+lives in the three runs (under 0.1% with 8 frames). Steps just before a drop are rarely drawn, and the
+final state was never stored, because the env resets inside `step()`. The logged `model_error_mm` of these runs
+hid this, since it also skipped windows with a drop.
+
+**Fix:** windows may run into a drop, the true final state is stored and used as a target, and later steps are
+masked (`ReplayBuffer.sample_masked`, `tests/test_masked_windows.py`). In the smoke run all captured final
+states are past RoTO's drop limits. `model_check` now includes drops and logs the share foreseen. Whether
+this improves the policy is being tested with r16_p4 and r64_p1 at 20M steps, same seed.
+
+### Reruns with the fix (cancelled early) and where the model diverges
+
+Both reruns were cancelled after about 30 min when the local session ended: `modal run --detach` with `.remote()` still
+depends on the client. Last checkpoints: fix_r16_p4 at 16.4M steps, fix_r64_p1 at 8.2M (`eval_fix_partial.json`).
+Real drops foreseen with real actions replayed: 13% -> 36% (r16_p4), 27% -> 46% (r64_p1). Steps to first drop
+86 -> 206 and 83 -> 120; return 12 -> 27 and 15 -> 17. Better, but the checkpoints are at different steps, it is one
+seed, and drops during late r16_p4 training did not fall (8.4 -> 9.1 per 600 steps).
+
+`scripts/p1_5_divergence.py` (offline, 512 envs x 2 episodes of real rollouts per checkpoint; `divergence.json`):
+
+- **Drops are the balls flying apart, not falling**: 93-98% of them in the fixed runs exceed the 15 cm limit. In fix_r64_p1 the
+  balls touch (3.8 cm) until about 12 steps before the drop, then separate at up to 1.6 m/s.
+- **The model misses the onset.** Replaying real actions from d steps before a drop it sees, for d = 1 / 2 / 4 / 8 / 16:
+  91 / 73 / 32 / 9 / 3% (fix_r64_p1) and 86 / 60 / 30 / 9 / 1% (fix_r16_p4).
+- **Most fake rotations come after the split.** 93-99% of imagined goal switches have no real one within 3 steps;
+  72-85% of those come after divergence (mean ball error > 2 cm, or a real drop not imagined).
+- **Divergence is predictable from the imagined state.** An MLP on (imagined state, action, step) predicts "diverged by
+  now" with AUC 0.98-0.99 on held-out envs, against 0.84-0.93 from the step number alone; at a fixed step it is
+  0.95-0.99. With a 1 or 3 cm threshold the overall AUC stays at 0.97 or above. Same policy and model for training
+  and test: it is untested whether a critic keeps up while both change.
+
+| Cut the imagined rollout at | Mean steps kept | Fake rotations kept | Matching rotations kept | Real drops inside |
+|---|---|---|---|---|
+| fix_r64_p1: fixed 8 / fixed 16 | 7.8 / 15.4 | 5% / 19% | 54% / 85% | 26% / 53% |
+| fix_r64_p1: critic / true divergence | 18.6 / 18.8 | 9% / 14% | 63% / 79% | 11% / 9% |
+| fix_r16_p4: fixed 8 / fixed 16 | 7.9 / 15.7 | 5% / 39% | 62% / 84% | 26% / 52% |
+| fix_r16_p4: critic / true divergence | 12.5 / 12.5 | 29% / 28% | 79% / 78% | 11% / 9% |
+
+**Consequence for an adaptive horizon:** the cut falls before about 90% of real drops, because the drop is the divergence.
+Cutting alone therefore removes the fake reward but also hides the drop. The value at the cut has to carry that risk, and ours
+cannot: `_fit_critic` trains it only on imagined rollouts. It would need training on real transitions from the replay
+buffer. A fixed 8-step horizon is a strong, simple baseline that the adaptive one has to beat.
+
+### Why the reward does not stop the policy from dropping the balls
+
+RoTO has no drop penalty (`compute_rewards`: dense term + 10 per goal switch). A drop only ends the episode, so it costs
+the future reward. The world model does not learn reward or termination either: both are exact rules applied to the
+*predicted* balls. If the predicted balls stay together, no drop is scored and no gradient points away from it.
+
+The value critic could still carry the risk, but ours is fitted to imagined rollouts. `scripts/p1_5_real_critic.py`
+fits the same network to real discounted returns (3/4 of the envs, tested on the rest, frozen policy; RoTO units):
+
+| Mean value | Real return | Our critic (imagined data) | Same critic, real data |
+|---|---|---|---|
+| fix_r64_p1: all states | 7.8 | 37.4 | 7.8 |
+| fix_r64_p1: 16 / 8 steps before a drop | 1.9 / 0.8 | 41.0 / 28.1 | 2.5 / 0.7 |
+| fix_r16_p4: all states | 8.9 | 78.2 | 9.0 |
+| fix_r16_p4: 16 / 8 steps before a drop | 2.4 / 1.0 | 77.4 / 60.0 | 3.5 / 1.1 |
+
+Correlation with the real return over states: 0.44 (ours) against 0.83-0.84 (real data). So the warning is visible in the state at
+least 16 steps ahead, when the world model sees 1-3% of drops. Untested: whether its gradient improves the policy, and
+whether it keeps up in the loop, where the replay buffer holds data from older policies.
+
+### The real-data critic in the loop: accurate, but the policy does not improve
+
+`--critic real` (`src/dodo_contact_wm/roto/real_critic.py`) fits the critic to the newest 256 real steps per env (TD(lambda), nothing
+after a drop) instead of the imagined rollouts. One run, `real_r64_p1`: 20M steps, seed 0, 62 min.
+
+| Run | Steps | Rotations | Return | Steps to first drop | Drops in next 32 steps: real / imagined |
+|---|---|---|---|---|---|
+| short_r64_p1 (no window fix, imagined critic) | 20M | 0.69 | 14.7 | 83 | 35% / 5% |
+| fix_r64_p1 (window fix, imagined critic) | 8.2M | 0.17 | 16.7 | 120 | 28% / 6% |
+| real_r64_p1 (window fix, real critic) | 20M | 0.53 | 10.8 | 63 | 49% / 15% |
+
+Single checkpoints are noisy: within 15-20M steps of one run, drops per 600 steps (noise-0 envs) range from 6 to 12. Averaged over that
+stretch they are 7.2 (short_r64_p1) and 8.5 (real_r64_p1). So: no improvement, and no evidence of harm either. There is no 20M
+control with the window fix and the imagined critic.
+
+**Why** (`scripts/p1_5_bootstrap.py`, real_r64_p1, 38,912 real starts, RoTO units). On real states the critic is right: 6.3 against a
+real return of 5.7. But the policy is trained on imagined reward + critic at the *imagined* end state:
+
+| Window h | Return the policy is trained on (real: 5.7) | Correlation with the real return | Really dropped, unseen by the model | Critic there (truth: 0) |
+|---|---|---|---|---|
+| 4 | 7.1 | 0.63 | 1% | 0.2 |
+| 8 | 8.0 | 0.56 | 3% | 1.3 |
+| 16 | 10.6 | 0.49 | 13% | 7.9 |
+| 32 (used) | 16.0 | 0.48 | 37% | 8.5 |
+
+At 32 steps, 37% of windows end in a state that looks fine but whose real episode is over. The critic cannot know: it is
+shown a state that never happened. With the imagined-data critic (fix_r64_p1) the trained-on return is 38-41 at every h, so a
+shorter window alone would not have helped there. Both parts seem needed: a real-data critic and a window that ends before
+the model diverges. This measures values on a frozen policy, not gradients; whether a short window trains a better policy is
+untested (LAT-52).
+
+### The blindness is a training problem in the live loop, not a limit of the model
+
+Even a short window is not enough with the live model: 16 steps before a drop the critic gives 2.7 on the real state but 6.9 on the state
+the model predicts 8 steps ahead (safe states: about 9). The model keeps the balls together, on average even overlapping.
+
+`scripts/p1_5_frozen_model.py` + `modal_apps/p1_5_frozen_model.py`: freeze the real_r64_p1 policy, keep training its world model (same
+network, loss and window) on 2048 envs x 3 episodes of that policy only, test on rollouts from another seed (1024 episodes). The test rollouts are not
+near-copies: training rollouts within a few mm of a test state are about 40 mm off 32 steps later. One seed, deterministic actions.
+
+| 32 steps ahead, real actions replayed | Live model | +100 updates | +2100 updates (47 min) | Same, on its training data |
+|---|---|---|---|---|
+| Ball error, safe states | 27 mm | 4.1 mm | 3.5 mm | 2.7 mm |
+| Drops foreseen | 2% | 65% | 67% | 85% |
+| Critic on the predicted state, 16 steps before a drop (real state: 2.7) | 6.5 | 3.3 | 2.9 | 2.6 |
+
+| Policy acting in the model, 32 steps | Live model | Retrained | Real |
+|---|---|---|---|
+| Return the policy is trained on | 16.0 | 6.2 | 5.7 |
+| Goal switches per rollout | 0.89 | 0.18 | 0.14 |
+| Really dropped, unseen by the model | 37% | 11% | 0 |
+
+- Most drops are predictable, with the same deterministic MLP. Contact sensitivity can explain at most the remaining third.
+- **The gain is local to the policy.** On rollouts of other runs' policies, safe-state error at 32 steps is 17 / 45 / 67 mm with the live model and
+  96 / 105 / 123 mm after 2100 updates (fix_r64_p1 / short_r64_p1 / fix_r16_p4). Training on one policy alone forgets the rest.
+- Likely cause in the loop, **not yet tested there**: batches are drawn evenly from the last 1000 steps, during which the policy takes
+  388 updates, so only 5% of the data comes from the newest 50 steps. Candidate fix: half of each batch from the newest 50 steps, half from the whole
+  buffer.
+
+### Half of each world-model batch from the newest steps: the first clear policy gain (2026-12-15)
+
+`--wm_recent 50`: half of each world-model batch starts among the newest 50 possible window starts, the rest from the whole
+buffer (`ReplayBuffer.sample_masked(recent=...)`). Otherwise as real_r64_p1 (real-data critic, 32-step window). One run,
+`recent_r64_p1`, 20M steps, seed 0, 62 min. `eval_recent.json`:
+
+| Run | Steps to first drop | Return | Rotations | Real drops foreseen, real actions replayed | Imagined / real goal switches, next 32 steps |
+|---|---|---|---|---|---|
+| short_r64_p1 | 83 | 14.7 | 0.69 | 27% | 0.83 / 0.12 |
+| real_r64_p1 | 63 | 10.8 | 0.53 | 39% | 0.89 / 0.15 |
+| recent_r64_p1 | **209** | **26.8** | 0.21 | **70%** | 0.51 / 0.03 |
+
+Training drops per 600 steps (noise-0 envs), at 5-10 / 10-15 / 15-20M steps: 4.3 / 4.8 / 5.6, against 11.4 / 9.9 / 8.5 for real_r64_p1.
+
+- The policy holds the balls longer but rotates less; return is a third of PPO's (~81).
+- It still exploits the model: return trained on at 32 steps 14.6 against 8.1 real (correlation 0.21). Unseen real drops fell to 10% of
+  windows (from 37%), so most of the excess is now fake rotations, not missed drops.
+- Late drift: from 5-10M to 15-20M steps the live share of drops foreseen falls 52% -> 45% and 32-step ball error rises 8.7 -> 12.7 mm.
+- The live `model_check` now partly scores data the model just trained on; the evaluation does not.
+
+## Shorter imagined windows: adaptive and fixed 8 steps both beat 32 (LAT-52, 2026-12-16)
+
+Both runs: 20M steps, seed 0, replay ratio 64, real-data critic, `--wm_recent 50`. Evaluation: `outputs/p1_5/eval_window.json`.
+
+| | recent_r64_p1 (32) | adaptive_r64_p1 | fixed8_r64_p1 |
+|---|---|---|---|
+| First drop (steps) | 209 | 285 | 221 |
+| Return | 26.8 | 38.4 | 36.8 |
+| Rotations | 0.21 | 1.11 | 1.38 |
+| Drops per episode | 3.07 | 1.26 | 2.42 |
+| Real drops foreseen (real actions) | 70% | 77% | 83% |
+| Imagined / real switches over 32 steps | 0.51 / 0.03 | 0.14 / 0.09 | 0.36 / 0.18 |
+| Critic vs real return, correlation | 0.53 | 0.80 | -0.01 |
+
+- The adaptive classifier rarely fires: mean window 29-30 of 32 steps, label rate about 2%. The gain comes from cutting the few
+  rollouts that leave reality.
+- Fixed 8 rotates most and has the lowest model error in training (3.8 mm after 32 steps at 15-20M), but drops more. Its critic is
+  uncorrelated with the real return; not yet explained.
+- Decision: adaptive window as the default; fixed 8 kept as the baseline. One seed each, so the choice between the two is provisional.
+  The gain over the 32-step window is not.
