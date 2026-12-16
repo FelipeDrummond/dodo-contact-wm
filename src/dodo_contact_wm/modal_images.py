@@ -40,7 +40,7 @@ isaac_image = (
 ROTO_COMMIT = "0fa344e"
 MULTIMODAL_RL_COMMIT = "4ac55e8"
 
-roto_image = (
+roto_base_image = (
   isaac_image.apt_install("git")
   .run_commands(
     "git clone https://github.com/elle-miller/multimodal_rl.git /opt/multimodal_rl"
@@ -50,5 +50,6 @@ roto_image = (
     f" && git -C /opt/roto checkout {ROTO_COMMIT}",
     "pip install -e /opt/roto",
   )
-  .add_local_python_source("dodo_contact_wm")
 )
+# Build steps must come before local files are added, so extend roto_base_image, not this one.
+roto_image = roto_base_image.add_local_python_source("dodo_contact_wm")

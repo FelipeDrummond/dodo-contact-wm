@@ -1,7 +1,8 @@
 # Adapted from HybridRobotics/supermimic @ 5fb9229 (Apache-2.0, see LICENSE in this directory).
 # Changes: humanoid nominal-error fields replaced by the representation's nominal_errors;
 #   torch.compile only on CUDA; WorldModelLearnerCfg.action_key selects the replay key the
-#   model is conditioned on (LAT-41).
+#   model is conditioned on (LAT-41); steps marked False in an optional "valid" field are left
+#   out of the loss (LAT-51).
 """World model learner (supervised training)."""
 
 from __future__ import annotations
@@ -95,7 +96,8 @@ class WorldModelLearner:
     self.dynamics.train()
     for p in self._all_params:
       p.requires_grad_(True)
-    batches = torch.stack([td.select("state", self.cfg.action_key, "sim_ctx") for td in data])
+    keys = ("state", self.cfg.action_key, "sim_ctx", "valid")
+    batches = torch.stack([td.select(*keys, strict=False) for td in data])
     return self._captured_update(batches)
 
   def _update_from(self, batches: TensorDict) -> dict[str, torch.Tensor]:
@@ -123,6 +125,7 @@ class WorldModelLearner:
         pred_aux_states,
         all_rep_states[:, 1:],
         all_aux_states[:, 1:],
+        td["valid"][:, :-1] if "valid" in td.keys() else None,
       )
 
       # 3. Backprop
@@ -165,6 +168,7 @@ class WorldModelLearner:
     pred_aux_states: torch.Tensor,
     gt_rep_states: torch.Tensor,
     gt_aux_states: torch.Tensor,
+    valid: torch.Tensor | None = None,  # (B, L - 1) bool
   ) -> tuple[torch.Tensor, torch.Tensor]:
     # Squared error per named channel group. Bryson's rule scales each group by
     # its weight; the state loss is the plain mean over every channel.
@@ -172,7 +176,10 @@ class WorldModelLearner:
     pred_blocks = loss_blocks(pred_rep_states, pred_aux_states)
     gt_blocks = loss_blocks(gt_rep_states, gt_aux_states)
     sq_errs = {name: (pred_blocks[name] - gt_blocks[name]) ** 2 for name in pred_blocks}
-    group_mse = torch.stack([sq.mean() for sq in sq_errs.values()])
+    if valid is None:
+      group_mse = torch.stack([sq.mean() for sq in sq_errs.values()])
+    else:
+      group_mse = torch.stack([(sq.mean(-1) * valid).sum() for sq in sq_errs.values()]) / valid.sum()
     # Filled on the device: a captured update cannot copy from the host.
     widths = torch.stack(
       [group_mse.new_full((), sq.shape[-1]) for sq in sq_errs.values()]
