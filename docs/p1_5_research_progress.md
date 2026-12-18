@@ -173,10 +173,14 @@ the difference between the two is not conclusive; the difference to the 32-step 
    on the current policy's data. What it learns is specific to that policy.
 5. **Drops here are mostly predictable.** Contact sensitivity is not the main obstacle on Baoding, so drops alone are not an argument
    for a diffusion world model. Smoother gradients (RQ2) are a separate question and were not tested here.
+6. **Imagining less far helps more than imagining further.** Cutting imagined rollouts where the model leaves reality, or capping
+   them at 8 steps, raised the return from 26.8 to 37-38. Most rollouts are fine. The few that leave reality are the ones the policy
+   exploits, and removing them matters more than a longer horizon.
 
 ## 6. Open issues
 
-- **One seed per configuration.** The 63 -> 209 gain is large and consistent across training, but PPO on this task is bimodal across seeds,
+- **One seed per configuration.** The gains over the 32-step window (return 26.8 -> 37-38) are large and consistent across training.
+  The choice between the adaptive and the fixed 8-step window is not settled, though. PPO on this task is bimodal across seeds,
   and our method may be too.
 - **Late-training drift.** In recent_r64_p1, errors and drops rose again after about 10M steps. With either shorter window the drift
   is much smaller (drops 2.5 and 2.1 per 600 steps at 15-20M), but a 200M-step run may still show it.
@@ -184,7 +188,8 @@ the difference between the two is not conclusive; the difference to the 32-step 
   inputs or add a contact predictor (RQ3b) before claiming RQ1 results.
 - **The live model check is now partly in-sample**, because the model trains on data that recent. The evaluation after training is clean.
 - **The fixed 8-step run's critic does not track the real return** (correlation -0.01), although the policy is good. Unexplained.
-- **The adaptive classifier is almost never triggered** (2% label rate). Its threshold (2 cm, p > 0.5) was not tuned.
+- **The adaptive classifier rarely stops a rollout:** imagined rollouts still last 29-30 of 32 steps on average. Only about 2% of its
+  training labels are marked as diverged. Its thresholds (2 cm, p > 0.5) were not tuned.
 
 ## 7. Next steps
 
